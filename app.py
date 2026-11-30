@@ -114,7 +114,12 @@ def pagina_resumo(mes: date) -> None:
     if df.empty:
         receitas = Decimal("0")
         despesas = Decimal("0")
+        investido = Decimal("0")
     else:
+        investido = sum(
+            df.loc[df["tipo"] == "investimento", "valor"],
+            Decimal("0"),
+        )
         receitas = sum(
             df.loc[df["tipo"] == "receita", "valor"],
             Decimal("0"),
@@ -124,10 +129,15 @@ def pagina_resumo(mes: date) -> None:
             Decimal("0"),
         )
 
-    col_receitas, col_despesas = st.columns(2)
+    col_receitas, col_despesas, col_investido = st.columns(3)
     col_receitas.metric("Receitas", moeda(receitas))
     col_despesas.metric("Despesas", moeda(despesas))
+    col_investido.metric("Investido no mês", moeda(investido))
     st.metric("Saldo do mês", moeda(receitas - despesas))
+    st.metric(
+        "Sobra após investimentos",
+        moeda(receitas - despesas - investido),
+    )
 
     st.caption(
         "Registre as receitas pelo valor líquido efetivamente disponível."
@@ -172,7 +182,7 @@ def pagina_lancamentos(contexto: dict, mes: date) -> None:
 
     tipo = st.radio(
         "Tipo",
-        ["despesa", "receita"],
+        ["despesa", "receita", "investimento"],
         horizontal=True,
         format_func=str.capitalize,
     )
@@ -215,7 +225,12 @@ def pagina_lancamentos(contexto: dict, mes: date) -> None:
             format_func=lambda chave: FORMAS_PAGAMENTO[chave],
         )
 
-        rotulo = "Quem pagou" if tipo == "despesa" else "Quem recebeu"
+        rotulos = {
+            "despesa": "Quem pagou",
+            "receita": "Quem recebeu",
+            "investimento": "Quem investiu",
+        }
+        rotulo = rotulos[tipo]
         pessoa = st.selectbox(rotulo, list(mapa_membros.keys()))
         observacoes = st.text_area("Observações", max_chars=500)
 
@@ -264,7 +279,8 @@ def pagina_lancamentos(contexto: dict, mes: date) -> None:
         return
 
     for _, registro in df.iterrows():
-        sinal = "−" if registro["tipo"] == "despesa" else "+"
+        sinais = {"despesa": "−", "receita": "+", "investimento": "→"}
+        sinal = sinais.get(registro["tipo"], "")
         titulo = (
             f"{data_br(registro['data_lancamento'])} · "
             f"{registro['descricao']} · "
@@ -289,8 +305,18 @@ def pagina_lancamentos(contexto: dict, mes: date) -> None:
             if registro["observacoes"]:
                 st.write(f"**Observações:** {registro['observacoes']}")
 
+            st.markdown("**Editar lançamento**")
+
+            tipos_possiveis = ["despesa", "receita", "investimento"]
+            tipo_edicao = st.selectbox(
+                "Tipo do lançamento",
+                tipos_possiveis,
+                index=tipos_possiveis.index(registro["tipo"]),
+                format_func=str.capitalize,
+                key=f"ed_tipo_{registro['id']}",
+            )
+
             with st.form(f"form_editar_{registro['id']}"):
-                st.markdown("**Editar lançamento**")
 
                 nova_descricao = st.text_input(
                     "Descrição",
@@ -315,7 +341,7 @@ def pagina_lancamentos(contexto: dict, mes: date) -> None:
                     key=f"ed_data_{registro['id']}",
                 )
 
-                categorias_do_tipo = dados.listar_categorias(registro["tipo"])
+                categorias_do_tipo = dados.listar_categorias(tipo_edicao)
                 mapa_categorias_edicao = {
                     c["nome"]: c["id"] for c in categorias_do_tipo
                 }
@@ -370,6 +396,7 @@ def pagina_lancamentos(contexto: dict, mes: date) -> None:
                         dados.atualizar_lancamento(
                             registro["id"],
                             {
+                                "tipo": tipo_edicao,
                                 "descricao": nova_descricao.strip(),
                                 "valor": round(novo_valor, 2),
                                 "data_lancamento": nova_data.isoformat(),
@@ -537,7 +564,7 @@ def pagina_importar(contexto: dict) -> None:
                 "Valor (R$)", format="%.2f", disabled=True
             ),
             "tipo": st.column_config.SelectboxColumn(
-                "Tipo", options=["despesa", "receita"]
+                "Tipo", options=["despesa", "receita",  "investimento"]
             ),
             "categoria": st.column_config.SelectboxColumn(
                 "Categoria", options=todas
