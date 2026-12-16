@@ -278,11 +278,61 @@ def pagina_lancamentos(contexto: dict, mes: date) -> None:
         st.info("Nenhum lançamento neste mês.")
         return
 
+    st.markdown("**Filtros**")
+    col_f1, col_f2 = st.columns(2)
+    filtro_tipo = col_f1.multiselect(
+        "Tipo",
+        ["despesa", "receita", "investimento"],
+        format_func=str.capitalize,
+        key="filtro_tipo",
+    )
+    filtro_categoria = col_f2.multiselect(
+        "Categoria",
+        sorted(df["categoria"].dropna().unique().tolist()),
+        key="filtro_categoria",
+    )
+
+    col_f3, col_f4 = st.columns(2)
+    nomes_pessoas = list(mapa_membros.keys())
+    filtro_pessoa = col_f3.multiselect(
+        "Pessoa (pagou/recebeu/investiu)",
+        nomes_pessoas,
+        key="filtro_pessoa",
+    )
+    filtro_texto = col_f4.text_input(
+        "Buscar na descrição",
+        key="filtro_texto",
+    )
+
+    if filtro_tipo:
+        df = df[df["tipo"].isin(filtro_tipo)]
+    if filtro_categoria:
+        df = df[df["categoria"].isin(filtro_categoria)]
+    if filtro_pessoa:
+        ids_pessoas = [mapa_membros[n] for n in filtro_pessoa]
+        df = df[df["pago_por"].isin(ids_pessoas)]
+    if filtro_texto.strip():
+        df = df[
+            df["descricao"]
+            .astype(str)
+            .str.contains(filtro_texto.strip(), case=False, na=False)
+        ]
+
+    st.caption(f"{len(df)} lançamento(s) exibido(s).")
+
+    if df.empty:
+        st.info("Nenhum lançamento corresponde aos filtros.")
+        return
+
     for _, registro in df.iterrows():
+        marcadores = {"despesa": "🔴", "receita": "🟢", "investimento": "🔵"}
         sinais = {"despesa": "−", "receita": "+", "investimento": "→"}
+        marcador = marcadores.get(registro["tipo"], "⚪")
         sinal = sinais.get(registro["tipo"], "")
+        responsavel = nome_membro(contexto, registro["pago_por"])
         titulo = (
-            f"{data_br(registro['data_lancamento'])} · "
+            f"{marcador} {data_br(registro['data_lancamento'])} · "
+            f"{responsavel} · "
             f"{registro['descricao']} · "
             f"{sinal}{moeda(registro['valor'])}"
         )
