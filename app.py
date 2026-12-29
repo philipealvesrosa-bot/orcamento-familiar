@@ -7,7 +7,7 @@ import plotly.express as px
 import streamlit as st
 
 from src.config import CORES, FORMAS_PAGAMENTO, LIMITE_ALERTA, NOME_APP
-from src.services import auth, dados
+from src.services import auth, dados, investimentos as regras_investimentos
 from src.ui.formatos import (
     data_br,
     mes_anterior,
@@ -678,6 +678,205 @@ def pagina_importar(contexto: dict) -> None:
                 "ou problemas de permissão."
             )
 
+
+def pagina_investimentos(contexto: dict) -> None:
+    """Cadastro por titular e histórico de saldos, sem somar aportes."""
+    st.subheader("Aplicações da família")
+    st.caption(
+        "O saldo é informado manualmente em cada atualização. "
+        "Aportes registrados em Lançamentos não são somados aqui."
+    )
+
+    membros = contexto.get("membros", [])
+    ids_membros = [str(membro["id"]) for membro in membros]
+    nomes_membros = {str(membro["id"]): membro["nome"] for membro in membros}
+    if not ids_membros:
+        st.warning("Não há membros ativos para associar como titulares.")
+        return
+
+    tipos = {
+        "renda_fixa": "Renda fixa",
+        "previdencia_privada": "Previdência privada",
+        "criptomoedas": "Criptomoedas",
+        "renda_variavel": "Renda variável",
+    }
+
+    with st.expander("Cadastrar aplicação", expanded=False):
+        with st.form("form_novo_investimento", clear_on_submit=True):
+            nome = st.text_input("Nome da aplicação", max_chars=160)
+            identificacao = st.text_input(
+                "Identificação / conta (opcional)", max_chars=160
+            )
+            tipo = st.selectbox(
+                "Tipo", list(tipos), format_func=lambda chave: tipos[chave]
+            )
+            instituicao = st.text_input(
+                "Instituição ou corretora (opcional)", max_chars=160
+            )
+            titular_id = st.selectbox(
+                "Titular",
+                ids_membros,
+                format_func=lambda membro_id: nomes_membros.get(membro_id, membro_id),
+            )
+            data_inicio = st.date_input(
+                "Data de início", value=date.today(), format="DD/MM/YYYY"
+            )
+            cadastrar = st.form_submit_button(
+                "Cadastrar aplicação", type="primary", width="stretch"
+            )
+
+        if cadastrar:
+            if not nome.strip():
+                st.error("Informe o nome da aplicação.")
+            else:
+                try:
+                    dados.inserir_investimento(
+                        {
+                            "familia_id": str(contexto["familia_id"]),
+                            "titular_id": titular_id,
+                            "nome": nome.strip(),
+                            "identificacao": identificacao.strip() or None,
+                            "tipo": tipo,
+                            "instituicao": instituicao.strip() or None,
+                            "data_inicio": data_inicio.isoformat(),
+                        }
+                    )
+                    st.success("Aplicação cadastrada.")
+                    st.rerun()
+                except Exception:
+                    st.error(
+                        "Não foi possível cadastrar. Verifique a sessão e "
+                        "as permissões do Supabase."
+                    )
+
+    try:
+        registros = dados.listar_investimentos(str(contexto["familia_id"]))
+    except Exception:
+        st.error("Não foi possível carregar as aplicações da família.")
+        return
+
+    st.divider()
+    st.markdown("**Filtros**")
+    col_titular, col_tipo, col_situacao = st.columns(3)
+    titular_filtro = col_titular.selectbox(
+        "Titular",
+        ["todos", *ids_membros],
+        format_func=lambda valor: (
+            "Todos" if valor == "todos" else nomes_membros.get(valor, valor)
+        ),
+        key="investimentos_filtro_titular",
+    )
+    tipos_filtro = col_tipo.multiselect(
+        "Tipo", list(tipos), format_func=lambda chave: tipos[chave],
+        key="investimentos_filtro_tipo",
+    )
+    situacao = col_situacao.selectbox(
+        "Situação", ["Ativos", "Inativos", "Todos"],
+        key="investimentos_filtro_situacao",
+    )
+
+    if titular_filtro != "todos":
+        registros = [r for r in registros if str(r["titular_id"]) == titular_filtro]
+    if tipos_filtro:
+        registros = [r for r in registros if r["tipo"] in tipos_filtro]
+    if situacao == "Ativos":
+        registros = [r for r in registros if r["ativo"]]
+    elif situacao == "Inativos":
+        registros = [r for r in registros if not r["ativo"]]
+
+    if not registros:
+        st.info("Nenhuma aplicação corresponde aos filtros.")
+        return
+
+    try:
+        saldos = dados.listar_saldos_investimentos(
+            [str(r["id"]) for r in registros]
+        )
+    except Exception:
+        st.error("Não foi possível carregar o histórico de saldos.")
+        return
+
+    saldos_por_investimento: dict[str, list[dict]] = {}
+    for saldo in saldos:
+        saldos_por_investimento.setdefault(
+            str(saldo["investimento_id"]), []
+        ).append(saldo)
+
+    for registro in registros:
+        investimento_id = str(registro["id"])
+        historico = saldos_por_investimento.get(investimento_id, [])
+        atual = regras_investimentos.saldo_mais_recente(historico)
+        titulo = (
+            f"{registro['nome']} · "
+            f"{nomes_membros.get(str(registro['titular_id']), 'Titular')} · "
+            f"{tipos.get(registro['tipo'], registro['tipo'])}"
+        )
+        with st.expander(titulo):
+            col_saldo, col_instituicao, col_inicio = st.columns(3)
+            col_saldo.metric(
+                "Saldo mais recente",
+                moeda(Decimal(str(atual["saldo"]))) if atual else "Sem saldo registrado",
+            )
+            col_instituicao.write(
+                "**Instituição**\n\n" + (registro.get("instituicao") or "—")
+            )
+            col_inicio.write(
+                "**Início**\n\n" + data_br(registro["data_inicio"])
+            )
+            if registro.get("identificacao"):
+                st.caption(f"Identificação: {registro['identificacao']}")
+            st.caption("Situação: ativo" if registro["ativo"] else "Situação: inativo")
+
+            st.markdown("**Registrar atualização de saldo**")
+            with st.form(f"form_saldo_{investimento_id}", clear_on_submit=True):
+                col_data, col_valor = st.columns(2)
+                data_saldo = col_data.date_input(
+                    "Data do saldo", value=date.today(), format="DD/MM/YYYY",
+                    key=f"data_saldo_{investimento_id}",
+                )
+                valor_saldo = col_valor.number_input(
+                    "Saldo (R$)", min_value=0.0, step=0.01, format="%.2f",
+                    key=f"valor_saldo_{investimento_id}",
+                )
+                observacoes = st.text_input(
+                    "Observações (opcional)", max_chars=300,
+                    key=f"obs_saldo_{investimento_id}",
+                )
+                salvar_saldo = st.form_submit_button(
+                    "Adicionar ao histórico", width="stretch"
+                )
+
+            if salvar_saldo:
+                if atual and data_saldo < date.fromisoformat(str(atual["data_saldo"])[:10]):
+                    st.warning(
+                        "A data é anterior à atualização mais recente. "
+                        "Ela será registrada no histórico, mas não passará a ser o saldo atual."
+                    )
+                try:
+                    dados.inserir_saldo_investimento(
+                        {
+                            "investimento_id": investimento_id,
+                            "data_saldo": data_saldo.isoformat(),
+                            "saldo": str(Decimal(str(valor_saldo)).quantize(Decimal("0.01"))),
+                            "observacoes": observacoes.strip() or None,
+                        }
+                    )
+                    st.success("Atualização de saldo adicionada ao histórico.")
+                    st.rerun()
+                except Exception:
+                    st.error("Não foi possível registrar o saldo.")
+
+            st.markdown("**Histórico de saldos**")
+            if not historico:
+                st.caption("Ainda não há atualizações de saldo.")
+            else:
+                for item in historico:
+                    linha = f"**{data_br(item['data_saldo'])}** · {moeda(Decimal(str(item['saldo'])))}"
+                    if item.get("observacoes"):
+                        linha += f" · {item['observacoes']}"
+                    st.write(linha)
+
+
 def principal() -> None:
     try:
         contexto = dados.carregar_contexto()
@@ -708,8 +907,11 @@ def principal() -> None:
 
     mes = seletor_mes()
 
-    aba_resumo, aba_lancamentos, aba_orcamento, aba_importar = st.tabs(
-        ["Resumo", "Lançamentos", "Orçamento", "Importar"]
+    (
+        aba_resumo, aba_lancamentos, aba_orcamento, aba_importar,
+        aba_investimentos,
+    ) = st.tabs(
+        ["Resumo", "Lançamentos", "Orçamento", "Importar", "Investimentos"]
     )
 
     with aba_resumo:
@@ -723,6 +925,9 @@ def principal() -> None:
 
     with aba_importar:
         pagina_importar(contexto)
+
+    with aba_investimentos:
+        pagina_investimentos(contexto)
 
 
 if auth.esta_logado():

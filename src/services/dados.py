@@ -174,3 +174,44 @@ def inserir_lancamentos_em_lote(registros: list[dict]) -> None:
             .insert(registros[inicio:inicio + 100])
             .execute()
         )
+
+# Investimentos: cada atualização de saldo é uma nova linha de histórico.
+def listar_investimentos(familia_id: str) -> list[dict]:
+    resposta = (
+        _sb()
+        .table("investimentos")
+        .select(
+            "id, familia_id, titular_id, nome, identificacao, tipo, "
+            "instituicao, data_inicio, ativo, criado_em"
+        )
+        .eq("familia_id", str(familia_id))
+        .order("data_inicio", desc=True)
+        .execute()
+    )
+    return resposta.data or []
+
+
+def inserir_investimento(registro: dict) -> None:
+    _sb().table("investimentos").insert(registro).execute()
+
+
+def listar_saldos_investimentos(investimento_ids: list[str]) -> list[dict]:
+    if not investimento_ids:
+        return []
+    resposta = (
+        _sb()
+        .table("investimentos_saldos")
+        .select(
+            "id, investimento_id, data_saldo, saldo, observacoes, registrado_em"
+        )
+        .in_("investimento_id", [str(item) for item in investimento_ids])
+        .order("data_saldo", desc=True)
+        .order("registrado_em", desc=True)
+        .execute()
+    )
+    return resposta.data or []
+
+
+def inserir_saldo_investimento(registro: dict) -> None:
+    # Append-only: nunca atualiza nem apaga registros do histórico.
+    _sb().table("investimentos_saldos").insert(registro).execute()
