@@ -83,11 +83,31 @@ def ler_ofx(conteudo: bytes) -> pd.DataFrame:
     return pd.DataFrame(linhas)
 
 
+def _separador_csv(texto: str) -> str:
+    try:
+        return csv.Sniffer().sniff(texto[:2000], delimiters=";,\t").delimiter
+    except csv.Error:
+        primeira = texto.splitlines()[0] if texto.splitlines() else ""
+        return ";" if primeira.count(";") >= primeira.count(",") else ","
+
+
+def colunas_csv(conteudo: bytes) -> list[str]:
+    texto = _decodificar(conteudo)
+    separador = _separador_csv(texto)
+    leitor = csv.reader(io.StringIO(texto), delimiter=separador)
+    try:
+        cabecalho = next(leitor)
+    except StopIteration:
+        return []
+    return [col.strip() for col in cabecalho]
+
+
 def ler_csv(conteudo: bytes, col_data: str, col_descricao: str,
             col_valor: str) -> pd.DataFrame:
     texto = _decodificar(conteudo)
+    separador = _separador_csv(texto)
 
-    leitor = csv.reader(io.StringIO(texto), delimiter=",")
+    leitor = csv.reader(io.StringIO(texto), delimiter=separador)
     linhas_csv = list(leitor)
 
     if not linhas_csv:
@@ -102,11 +122,14 @@ def ler_csv(conteudo: bytes, col_data: str, col_descricao: str,
     except ValueError:
         raise ValueError("As colunas escolhidas não foram encontradas no CSV.")
 
+    indice_id = cabecalho.index("Identificador") if "Identificador" in cabecalho else None
+    maior_indice = max(indice_data, indice_descricao, indice_valor)
+
     linhas = []
     contagem = {}
 
     for registro in linhas_csv[1:]:
-        if len(registro) < len(cabecalho):
+        if len(registro) <= maior_indice:
             continue
 
         try:
@@ -118,17 +141,11 @@ def ler_csv(conteudo: bytes, col_data: str, col_descricao: str,
         except (ValueError, InvalidOperation, TypeError):
             continue
 
-        # Neste arquivo, a descrição é a última coluna. Se houver vírgulas
-        # não protegidas por aspas, juntamos as partes restantes.
-        descricao = ",".join(
-            registro[indice_descricao:]
-        ).strip() or "Sem descrição"
+        descricao = registro[indice_descricao].strip() or "Sem descrição"
 
         identificador = ""
-        if "Identificador" in cabecalho:
-            indice_id = cabecalho.index("Identificador")
-            if indice_id < len(registro):
-                identificador = registro[indice_id].strip()
+        if indice_id is not None and indice_id < len(registro):
+            identificador = registro[indice_id].strip()
 
         chave = (data, valor, descricao)
         contagem[chave] = contagem.get(chave, 0) + 1
@@ -150,11 +167,3 @@ def ler_csv(conteudo: bytes, col_data: str, col_descricao: str,
         )
 
     return pd.DataFrame(linhas)
-
-def colunas_csv(conteudo: bytes) -> list[str]:
-    texto = _decodificar(conteudo)
-    try:
-        separador = csv.Sniffer().sniff(texto[:2000], delimiters=";,\t").delimiter
-    except csv.Error:
-        separador = ";"
-    return list(pd.read_csv(io.StringIO(texto), sep=separador, nrows=0).columns)

@@ -5,6 +5,9 @@ from decimal import Decimal
 
 import plotly.express as px
 import streamlit as st
+import pandas as pd
+import plotly.graph_objects as go
+from plotly.subplots import make_subplots
 
 from src.config import CORES, FORMAS_PAGAMENTO, LIMITE_ALERTA, NOME_APP
 from src.services import auth, dados, investimentos as regras_investimentos
@@ -108,6 +111,223 @@ def barra_categoria(nome: str, gasto: Decimal, planejado: Decimal) -> None:
     )
 
 
+# Ajuste aqui a chave da forma de pagamento "cartão de crédito",
+# conforme o dicionário FORMAS_PAGAMENTO em src/config.py
+CHAVE_CARTAO = "credito"
+
+
+def carregar_historico(mes: date, quantidade: int = 6) -> pd.DataFrame:
+    """Junta os lançamentos dos últimos meses em uma só tabela."""
+    partes = []
+    referencia = mes
+    for _ in range(quantidade):
+        df_mes = dados.listar_lancamentos(referencia)
+        if not df_mes.empty:
+            df_mes = df_mes.copy()
+            df_mes["mes_ref"] = referencia.strftime("%Y-%m")
+            partes.append(df_mes)
+        referencia = mes_anterior(referencia)
+
+    if not partes:
+        return pd.DataFrame()
+
+    historico = pd.concat(partes, ignore_index=True)
+    historico["valor"] = historico["valor"].astype(float)
+    return historico
+
+
+def grafico_evolucao_mensal(historico: pd.DataFrame) -> None:
+    if historico.empty:
+        st.info("Ainda não há dados para o gráfico de evolução.")
+        return
+
+    base = historico.copy()
+    base["valor"] = pd.to_numeric(base["valor"], errors="coerce").fillna(0)
+
+    meses = sorted(base["mes_ref"].dropna().unique())
+
+    resumo = (
+        base[base["tipo"].isin(["receita", "despesa"])]
+        .pivot_table(
+            index="mes_ref",
+            columns="tipo",
+            values="valor",
+            aggfunc="sum",
+            fill_value=0,
+        )
+        .reindex(meses, fill_value=0)
+    )
+
+    for coluna in ("receita", "despesa"):
+        if coluna not in resumo.columns:
+            resumo[coluna] = 0.0
+
+    # A chave "credito" vem de FORMAS_PAGAMENTO em src/config.py.
+    cartao = (
+        base[
+            (base["tipo"] == "despesa")
+            & (base["forma_pagamento"] == "credito")
+        ]
+        .groupby("mes_ref")["valor"]
+        .sum()
+        .reindex(meses, fill_value=0)
+    )
+
+    figura = make_subplots(specs=[[{"secondary_y": True}]])
+
+    figura.add_trace(
+        go.Bar(
+            x=meses,
+            y=resumo["receita"],
+            name="Receitas",
+            marker_color=CORES["bordo"],
+            hovertemplate="%{x}<br>Receitas: R$ %{y:,.2f}<extra></extra>",
+        ),
+        secondary_y=False,
+    )
+
+    figura.add_trace(
+        go.Bar(
+            x=meses,
+            y=resumo["despesa"],
+            name="Despesas",
+            marker_color=CORES["rosa_claro"],
+            hovertemplate="%{x}<br>Despesas: R$ %{y:,.2f}<extra></extra>",
+        ),
+        secondary_y=False,
+    )
+
+    figura.add_trace(
+        go.Scatter(
+            x=meses,
+            y=cartao,
+            name="Cartão de crédito",
+            mode="lines+markers",
+            line=dict(color=CORES["marrom_rosado"], width=3),
+            marker=dict(size=8),
+            hovertemplate="%{x}<br>Cartão de crédito: R$ %{y:,.2f}<extra></extra>",
+        ),
+        secondary_y=True,
+    )
+
+    figura.update_layout(
+        barmode="group",
+        margin=dict(t=10, b=10, l=10, r=10),
+        paper_bgcolor="rgba(0,0,0,0)",
+        legend=dict(orientation="h", y=-0.2),
+        hovermode="x unified",
+    )
+
+    figura.update_yaxes(
+        title_text="Receitas e despesas (R$)",
+        secondary_y=False,
+        rangemode="tozero",
+        tickformat=",.2f",
+    )
+    figura.update_yaxes(
+        title_text="Gastos no cartão (R$)",
+        secondary_y=True,
+        rangemode="tozero",
+        tickformat=",.2f",
+    )
+
+    st.subheader("Evolução mensal: receitas x despesas")
+    st.plotly_chart(figura, width="stretch")
+
+
+def graficos_por_categoria(df: pd.DataFrame) -> None:
+    if df.empty:
+        st.info("Sem lançamentos para os gráficos por categoria.")
+        return
+
+    base = df[df["tipo"].isin(["receita", "despesa"])].copy()
+
+    if base.empty:
+        st.info("Sem receitas ou despesas para os gráficos por categoria.")
+        return
+
+    base["valor"] = pd.to_numeric(base["valor"], errors="coerce").fillna(0)
+    base["categoria"] = base["categoria"].fillna("Sem categoria")
+    base["tipo"] = base["tipo"].map(
+        {"receita": "Receitas", "despesa": "Despesas"}
+    )
+
+    resumo = (
+        base.groupby(["categoria", "tipo"], as_index=False)["valor"]
+        .sum()
+    )
+
+    cores_tipo = {
+        "Receitas": CORES["bordo"],
+        "Despesas": CORES["rosa_claro"],
+    }
+
+    # Gráfico de valores: empilha receitas e despesas por categoria.
+    empilhado = go.Figure()
+
+    for tipo in ("Receitas", "Despesas"):
+        dados_tipo = resumo[resumo["tipo"] == tipo]
+
+        empilhado.add_trace(
+            go.Bar(
+                x=dados_tipo["categoria"],
+                y=dados_tipo["valor"],
+                name=tipo,
+                marker_color=cores_tipo[tipo],
+            )
+        )
+
+    empilhado.update_layout(
+        barmode="stack",
+        xaxis_title="Categoria",
+        yaxis_title="Valor (R$)",
+        margin=dict(t=10, b=10, l=10, r=10),
+        paper_bgcolor="rgba(0,0,0,0)",
+    )
+
+    st.subheader("Receitas e despesas por categoria (empilhado)")
+    st.plotly_chart(empilhado, width="stretch")
+
+    # Converte cada valor em percentual do total daquela categoria.
+    totais_categoria = resumo.groupby("categoria")["valor"].transform("sum")
+    resumo["percentual"] = (
+        resumo["valor"] / totais_categoria.where(totais_categoria != 0, 1) * 100
+    )
+
+    percentual = go.Figure()
+
+    for tipo in ("Receitas", "Despesas"):
+        dados_tipo = resumo[resumo["tipo"] == tipo]
+
+        percentual.add_trace(
+            go.Bar(
+                x=dados_tipo["categoria"],
+                y=dados_tipo["percentual"],
+                name=tipo,
+                marker_color=cores_tipo[tipo],
+                customdata=dados_tipo["valor"],
+                hovertemplate=(
+                    "%{x}<br>"
+                    + tipo
+                    + ": %{y:.1f}%"
+                    + "<br>Valor: R$ %{customdata:,.2f}"
+                    + "<extra></extra>"
+                ),
+            )
+        )
+
+    percentual.update_layout(
+        barmode="stack",
+        xaxis_title="Categoria",
+        yaxis_title="Percentual do total da categoria",
+        margin=dict(t=10, b=10, l=10, r=10),
+        paper_bgcolor="rgba(0,0,0,0)",
+    )
+    percentual.update_yaxes(range=[0, 100], ticksuffix="%")
+
+    st.subheader("Receitas e despesas por categoria (100% empilhado)")
+    st.plotly_chart(percentual, width="stretch")
+
 def pagina_resumo(mes: date) -> None:
     df = dados.listar_lancamentos(mes)
 
@@ -175,6 +395,15 @@ def pagina_resumo(mes: date) -> None:
         st.plotly_chart(figura, width="stretch")
     else:
         st.info("Ainda não há despesas neste mês.")
+
+        st.divider()
+
+    historico = carregar_historico(mes, quantidade=6)
+    if historico.empty:
+        st.info("Ainda não há dados para os gráficos de evolução.")
+    else:
+        grafico_evolucao_mensal(historico)
+        graficos_por_categoria(df)    
 
 
 def pagina_lancamentos(contexto: dict, mes: date) -> None:
@@ -563,14 +792,22 @@ def pagina_importar(contexto: dict) -> None:
         else:
             colunas = importacao.colunas_csv(conteudo)
             c1, c2, c3 = st.columns(3)
-            col_data = c1.selectbox("Coluna da data", colunas)
-            col_desc = c2.selectbox("Coluna da descrição", colunas)
-            col_valor = c3.selectbox("Coluna do valor", colunas)
+            c1, c2, c3 = st.columns(3)
+            col_data = c1.selectbox("Coluna da data", colunas, index=0)
+            col_desc = c2.selectbox(
+                "Coluna da descrição", colunas,
+                index=min(1, len(colunas) - 1),
+            )
+            col_valor = c3.selectbox(
+                "Coluna do valor", colunas,
+                index=min(2, len(colunas) - 1),
+            )
             extrato = importacao.ler_csv(
                 conteudo, col_data, col_desc, col_valor
             )
-    except Exception:
+    except Exception as erro:
         st.error("Não foi possível ler o arquivo. Confira o formato.")
+        st.exception(erro)
         return
 
     if extrato.empty:
@@ -672,11 +909,10 @@ def pagina_importar(contexto: dict) -> None:
                 st.warning(
                     f"{ignorados} ignorados: categoria incompatível com o tipo."
                 )
-        except Exception:
-            st.error(
-                "Não foi possível importar. Confira se há duplicidades "
-                "ou problemas de permissão."
-            )
+        except Exception as erro:
+            st.error("Não foi possível ler o arquivo. Confira o formato.")
+            st.caption(f"Detalhe técnico: {type(erro).__name__}: {erro}")
+            return
 
 
 def pagina_investimentos(contexto: dict) -> None:
